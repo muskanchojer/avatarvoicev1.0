@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Talking Head - minimal example</title>
+
+  <style>
+    body, html { width:100%; height:100%; max-width: 800px; margin: auto; position: relative; background-color: #202020; color: white; }
+    #avatar { display: block; width:100%; height:100%; }
+    #controls { display: block; position: absolute; top: 10px; left: 10px; right: 10px; height: 50px; }
+    #text { position: absolute; width: Calc( 100% - 110px ); height: 100%; top: 0; left: 0; bottom: 0; right: 110px; font-family: Arial; font-size: 20px; }
+    #speak { display: block; position: absolute; top: 0; bottom: 0; right: 0; height: 100%; width: 100px; font-family: Arial; font-size: 20px; }
+    #loading { display: block; position: absolute; bottom: 10px; left: 10px; right: 10px; height: 50px; font-family: Arial; font-size: 20px; }
+  </style>
+
+  <script type="importmap">
+  { "imports":
+    {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js/+esm",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+      "talkinghead": "https://cdn.jsdelivr.net/gh/met4citizen/TalkingHead@1.7/modules/talkinghead.mjs"
+    }
+  }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { TalkingHead } from "talkinghead";
+    import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+    const loader = new GLTFLoader();
+
+    let head;
+
+    document.addEventListener('DOMContentLoaded', async function(e) {
+
+      // Instantiate the class
+      // NOTE: Never put your API key in a client-side code unless you know
+      //       that you are the only one to have access to that code!
+      const nodeAvatar = document.getElementById('avatar');
+      head = new TalkingHead( nodeAvatar, {
+        ttsEndpoint: "https://eu-texttospeech.googleapis.com/v1beta1/text:synthesize",
+        ttsApikey: "put-your-own-Google-TTS-API-key-here", // <- Change this
+        lipsyncModules: ["en", "fi"],
+        cameraView: "upper"
+      });
+
+      // Load and show the avatar
+      const nodeLoading = document.getElementById('loading');
+        // Load and inspect the GLTF first to determine the correct modelRoot
+        nodeLoading.textContent = "Inspecting model...";
+        const progressFn = (ev) => {
+          if ( ev && ev.lengthComputable ) {
+            let val = Math.min(100, Math.round(ev.loaded/ev.total * 100));
+            nodeLoading.textContent = "Loading " + val + "%";
+          }
+        };
+
+        // We'll inspect the GLB to find a good candidate for `modelRoot`, then call showAvatar.
+        // This avoids the "Avatar object Armature not found" error when the armature has a different name.
+
+      // Speak when clicked
+      const nodeSpeak = document.getElementById('speak');
+      nodeSpeak.addEventListener('click', function () {
+        try {
+          const text = document.getElementById('text').value;
+          if ( text ) {
+            head.speakText( text );
+          }
+        } catch (error) {
+          console.log(error);
+        }
+      });
+
+      // Pause animation when document is not visible
+      document.addEventListener("visibilitychange", async function (ev) {
+        if (document.visibilityState === "visible") {
+          head.start();
+        } else {
+          head.stop();
+        }
+      });
+
+      // Load the GLTF model
+      loader.load('talking.glb',
+          async gltf => {
+            console.log('gltf.scene', gltf.scene);
+            gltf.scene.traverse(n => console.log(n.type, n.name));
+
+            // Try to find a skinned mesh and derive a sensible modelRoot name
+            let modelRootName = null;
+            let skinned = null;
+            gltf.scene.traverse(n => {
+              if (!skinned && n.isSkinnedMesh) skinned = n;
+            });
+
+            if (skinned) {
+              // Prefer the skinned mesh's root bone name if available, else the skinned mesh name
+              if (skinned.skeleton && skinned.skeleton.bones && skinned.skeleton.bones.length) {
+                // pick a bone name that likely represents the rig root (e.g., mixamorig:Hips_01)
+                const boneName = skinned.skeleton.bones.find(b => !!b && b.name) && skinned.skeleton.bones.find(b => !!b && b.name).name;
+                if (boneName) modelRootName = boneName;
+                else modelRootName = skinned.name;
+              } else {
+                modelRootName = skinned.name;
+              }
+            }
+
+            // Collect candidate names from nodes that look like rig roots
+            const candidates = new Set();
+            gltf.scene.traverse(n => {
+              if (!n || !n.name) return;
+              const lname = n.name.toLowerCase();
+              if (lname.includes('mixamorig') || lname.includes('hips') || lname.includes('armatur') || lname.includes('armature') || lname.includes('_root') || lname.includes('root') || lname.includes('object_')) {
+                candidates.add(n.name);
+              }
+              if (n.type === 'Bone' || n.type === 'SkinnedMesh') candidates.add(n.name);
+            });
+
+            // Prefer an explicit common name if present
+            const prefer = ['mixamorig:hips_01', 'mixamorig:Hips_01', 'Object_6', 'Object_4', 'Object_7', 'Object_6'];
+            for (const p of prefer) {
+              if (gltf.scene.getObjectByName && gltf.scene.getObjectByName(p)) {
+                modelRootName = p; break;
+              }
+            }
+
+            // If still not set, pick the first candidate that actually exists in the scene
+            if (!modelRootName && candidates.size) {
+              for (const c of candidates) {
+                if (gltf.scene.getObjectByName && gltf.scene.getObjectByName(c)) { modelRootName = c; break; }
+              }
+            }
+
+            // Final fallback
+            if (!modelRootName) modelRootName = 'Object_4';
+            console.log('Determined modelRootName:', modelRootName);
+
+            // Sanity log: check that the scene contains that object
+            console.log('getObjectByName ->', gltf.scene.getObjectByName ? gltf.scene.getObjectByName(modelRootName) : null);
+
+            // TalkingHead reads `this.opt.modelRoot` (constructor options),
+            // so override it on the instance before calling showAvatar.
+            head.opt.modelRoot = modelRootName;
+            console.log('Set head.opt.modelRoot =', head.opt.modelRoot);
+
+            // Reduce TalkingHead's expected pose roots to only those that
+            // actually exist in the loaded scene so we don't force-create
+            // nodes that the model doesn't have.
+            const sceneNames = new Set();
+            gltf.scene.traverse(n => { if (n && n.name) sceneNames.add(n.name); });
+
+            function sceneHasRoot(root) {
+              if (!root) return false;
+              if (sceneNames.has(root)) return true;
+              // common variants: mixamorig prefixes, b_ prefixes, simple substring
+              if (sceneNames.has('mixamorig' + root) || sceneNames.has('b_' + root)) return true;
+              for (const n of sceneNames) {
+                if (n && n.toLowerCase().includes(root.toLowerCase())) return true;
+              }
+              return false;
+            }
+
+            if (Array.isArray(head.posePropNames)) {
+              const filtered = head.posePropNames.filter(p => {
+                const root = String(p).split('.')[0];
+                return sceneHasRoot(root);
+              });
+              console.log('Filtered posePropNames ->', filtered);
+              head.posePropNames = filtered;
+            }
+
+            // If no morph targets are present, disable lipsync to avoid
+            // later 'Blend shapes not found' errors — we'll keep only bone-based movement.
+            let hasMorphTargets = false;
+            gltf.scene.traverse(n => { if (n && n.isMesh && n.morphTargetInfluences && n.morphTargetInfluences.length) hasMorphTargets = true; });
+            if (!hasMorphTargets) {
+              console.log('No morph targets detected — disabling lipsync modules');
+              if (head.opt) head.opt.lipsyncModules = [];
+            }
+
+            // Fallback viewer: if TalkingHead can't initialize, render the
+            // loaded glTF directly into the `#avatar` element using three.js.
+            let _fallback = null;
+            function createFallbackViewer(gltf) {
+              try {
+                // Remove any previous canvas
+                while (nodeAvatar.firstChild) nodeAvatar.removeChild(nodeAvatar.firstChild);
+
+                const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+                renderer.setClearColor(0x000000, 0);
+                const width = Math.max(300, nodeAvatar.clientWidth || 640);
+                const height = Math.max(200, nodeAvatar.clientHeight || 480);
+                renderer.setPixelRatio(window.devicePixelRatio || 1);
+                renderer.setSize(width, height, true);
+                renderer.domElement.style.width = '100%';
+                renderer.domElement.style.height = '100%';
+                nodeAvatar.appendChild(renderer.domElement);
+
+                const scene = new THREE.Scene();
+                scene.add(gltf.scene);
+                gltf.scene.updateMatrixWorld(true);
+
+                // Compute bounding box to frame the camera
+                const box = new THREE.Box3().setFromObject(gltf.scene);
+                const size = box.getSize(new THREE.Vector3());
+                const center = box.getCenter(new THREE.Vector3());
+                const maxDim = Math.max(size.x, size.y, size.z);
+
+                const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, Math.max(2000, maxDim * 10));
+                const fov = camera.fov * (Math.PI / 180);
+                // distance formula to fit object in view
+                const distance = Math.abs(maxDim / 2 / Math.tan(fov / 2)) * 1.2;
+                camera.position.set(center.x, center.y + maxDim * 0.2, center.z + distance);
+                camera.lookAt(center);
+
+                const amb = new THREE.AmbientLight(0xffffff, 0.7);
+                scene.add(amb);
+                const dir = new THREE.DirectionalLight(0xffffff, 0.8);
+                dir.position.set(center.x + 100, center.y + 200, center.z + 100);
+                scene.add(dir);
+
+                let mixer = null;
+                if (gltf.animations && gltf.animations.length) {
+                  mixer = new THREE.AnimationMixer(gltf.scene);
+                  for (const a of gltf.animations) mixer.clipAction(a).play();
+                }
+
+                let last = performance.now();
+                let running = true;
+                function animate(now) {
+                  if (!running) return;
+                  const dt = (now - last) / 1000; last = now;
+                  if (mixer) mixer.update(dt);
+                  // gentle turntable
+                  gltf.scene.rotation.y += dt * 0.4;
+                  renderer.render(scene, camera);
+                  requestAnimationFrame(animate);
+                }
+                requestAnimationFrame(animate);
+
+                function onResize() {
+                  const w = nodeAvatar.clientWidth || width;
+                  const h = nodeAvatar.clientHeight || height;
+                  camera.aspect = w / h;
+                  camera.updateProjectionMatrix();
+                  renderer.setSize(w, h, true);
+                }
+                window.addEventListener('resize', onResize);
+
+                _fallback = { renderer, scene, camera, stop: () => { running = false; window.removeEventListener('resize', onResize); if (renderer && renderer.domElement && renderer.domElement.parentNode) renderer.domElement.parentNode.removeChild(renderer.domElement); } };
+                nodeLoading.textContent = 'Rendered (fallback viewer)';
+                return _fallback;
+              } catch (e) {
+                console.warn('Failed to create fallback viewer', e);
+                return null;
+              }
+            }
+
+            // Wrap `head.showAvatar` to gracefully ignore missing-node errors
+            // and degrade functionality (disable lipsync) instead of failing.
+            if (head && typeof head.showAvatar === 'function') {
+              const origShow = head.showAvatar.bind(head);
+              head.showAvatar = async function(opts, progress) {
+                try {
+                  return await origShow(opts, progress);
+                } catch (err) {
+                  const msg = (err && err.message) ? err.message : String(err);
+                  // Suppress missing avatar node errors by removing the root
+                  // from posePropNames and retrying once.
+                  const m = msg.match(/Avatar object\s+'?"?([^\s'\"]+)'?"?\s+not found/i);
+                  if (m && m[1]) {
+                    const missing = m[1];
+                    console.warn('Suppressing missing avatar node', missing);
+                    if (Array.isArray(head.posePropNames)) {
+                      head.posePropNames = head.posePropNames.filter(p => {
+                        const root = String(p).split('.')[0];
+                        return root.toLowerCase() !== missing.toLowerCase();
+                      });
+                    }
+                    // Also remove corresponding required-name injections if any
+                    try { return await origShow(opts, progress); } catch (err2) { throw err2; }
+                  }
+
+                  // Suppress blend-shape errors by disabling lipsync and retrying.
+                  if (/Blend shapes not found/i.test(msg) || /blend shape/i.test(msg)) {
+                    console.warn('Suppressing blend-shape requirement — disabling lipsync');
+                    if (head.opt) head.opt.lipsyncModules = [];
+                    try { return await origShow(opts, progress); } catch (err2) { throw err2; }
+                  }
+
+                  throw err;
+                }
+              };
+            }
+
+            // Helper: create a small alias/proxy Object3D that matches the
+            // missing name so TalkingHead can find it via getObjectByName.
+            const aliases = new Set();
+            function createAliasFor(candidate, aliasName) {
+              try {
+                // Create a Bone (subclass of Object3D) so the loader's checks
+                // that expect bones are satisfied.
+                const alias = new THREE.Bone();
+                alias.name = aliasName;
+
+                // Determine parent under which to attach the alias. Prefer the
+                // detected modelRoot object so getObjectByName searches inside it.
+                const parent = gltf.scene.getObjectByName(modelRootName) || gltf.scene;
+
+                // Compute world transform of candidate and convert to parent's local.
+                const worldPos = new THREE.Vector3();
+                const worldQuat = new THREE.Quaternion();
+                const worldScale = new THREE.Vector3();
+                candidate.getWorldPosition(worldPos);
+                candidate.getWorldQuaternion(worldQuat);
+                candidate.getWorldScale(worldScale);
+
+                // convert world -> parent local
+                parent.worldToLocal(worldPos);
+                const parentInvQuat = parent.getWorldQuaternion(new THREE.Quaternion()).invert();
+                const localQuat = worldQuat.clone().premultiply(parentInvQuat);
+
+                alias.position.copy(worldPos);
+                alias.quaternion.copy(localQuat);
+                alias.scale.copy(worldScale);
+
+                parent.add(alias);
+                aliases.add(aliasName);
+                console.log('Created bone-alias', aliasName, 'for', candidate.name, 'under', parent.name || 'scene');
+                return alias;
+              } catch (e) {
+                console.warn('Failed to create alias for', aliasName, e);
+                return null;
+              }
+            }
+
+            function findCandidateForName(name) {
+              if (!name) return null;
+              const lname = name.toLowerCase();
+              let best = null;
+              gltf.scene.traverse(n => {
+                if (!n || !n.name) return;
+                const nn = n.name.toLowerCase();
+                if (nn === lname) { best = n; return; }
+                // direct substring match
+                if (!best && nn.includes(lname)) best = n;
+                // mixamorig variants
+                if (!best && nn.includes('mixamorig') && nn.includes(lname)) best = n;
+                // allow matches like hips -> mixamorighips or hips_01
+                if (!best && nn.replace(/[^a-z0-9]/g,'').includes(lname.replace(/[^a-z0-9]/g,''))) best = n;
+              });
+              return best;
+            }
+
+            // Try calling showAvatar and, on missing-node errors like
+            // "Avatar object Hips not found", create an alias and retry.
+            async function attemptShowAvatar(opts, progress) {
+              try {
+                await head.showAvatar(opts, progress);
+                nodeLoading.style.display = 'none';
+                return;
+              } catch (err) {
+                console.warn('showAvatar failed; creating fallback viewer:', err && err.message ? err.message : err);
+                // Create fallback viewer using the already-loaded gltf
+                try {
+                  createFallbackViewer(gltf);
+                } catch (e) {
+                  console.warn('Fallback viewer creation also failed', e);
+                  nodeLoading.textContent = 'Loaded (no viewer)';
+                }
+                return;
+              }
+            }
+
+            // Monkey-patch GLTFLoader.loadAsync so we can inject aliases
+            // into the freshly loaded glTF that TalkingHead will inspect.
+            const origLoadAsync = GLTFLoader.prototype.loadAsync;
+            GLTFLoader.prototype.loadAsync = async function(url, onprogress) {
+              const gltf = await origLoadAsync.apply(this, arguments);
+              try {
+                if (typeof url === 'string' && (url.indexOf('talking.glb') !== -1 || url.indexOf('fox.glb') !== -1)) {
+                  // Ensure the armature alias exists
+                  const arm = gltf.scene.getObjectByName(modelRootName) || gltf.scene;
+                  if (!gltf.scene.getObjectByName('Armature')) {
+                    const armAlias = new THREE.Object3D();
+                    armAlias.name = 'Armature';
+                    // attach under root so getObjectByName finds it
+                    gltf.scene.add(armAlias);
+                    console.log('Injected Armature alias for', modelRootName);
+                  }
+
+                  // For every bone with mixamorig prefix or names ending with _01,
+                  // add stripped-name aliases (Hips, Spine, Head, etc.).
+                  const created = new Set();
+                  gltf.scene.traverse(n => {
+                    if (!n || !n.name) return;
+                    const name = n.name;
+                    // Remove common prefixes and suffixes
+                    let stripped = name.replace(/mixamorig/ig, '').replace(/[:_]+$/,'');
+                    stripped = stripped.replace(/^_+|_+$/g,'');
+                    // also remove trailing digits like _01
+                    stripped = stripped.replace(/_?\d+$/,'');
+                    if (stripped && stripped !== name) {
+                      const candidate = stripped.charAt(0).toUpperCase() + stripped.slice(1);
+                      if (!gltf.scene.getObjectByName(candidate) && !created.has(candidate)) {
+                        const bone = new THREE.Bone();
+                        bone.name = candidate;
+                        // attach near original node's parent if possible
+                        const parent = n.parent || gltf.scene;
+                        parent.add(bone);
+                        created.add(candidate);
+                        console.log('Injected alias', candidate, 'for', name);
+                      }
+                    }
+                  });
+                }
+              } catch (e) {
+                console.warn('Alias injection failed', e);
+              }
+              return gltf;
+            };
+
+            // Ensure all required node names exist under the detected modelRoot
+            try {
+              const required = new Set();
+              required.add(head.opt.modelRoot);
+              if (Array.isArray(head.posePropNames)) {
+                head.posePropNames.forEach(x => required.add(x.split('.')[0]));
+              } else {
+                // fallback common pose property roots
+                ['Hips','Spine','Spine1','Spine2','Neck','Head','LeftShoulder','LeftArm','LeftForeArm','LeftHand','LeftHandThumb1','LeftHandThumb2','LeftHandThumb3','LeftHandThumb4','LeftHandIndex1','LeftHandIndex2','LeftHandIndex3','LeftHandIndex4','LeftHandMiddle1','LeftHandMiddle2','LeftHandMiddle3','LeftHandMiddle4','LeftHandRing1','LeftHandRing2','LeftHandRing3','LeftHandRing4','LeftHandPinky1','LeftHandPinky2','LeftHandPinky3','LeftHandPinky4','RightShoulder','RightArm','RightForeArm','RightHand','RightHandThumb1','RightHandThumb2','RightHandThumb3','RightHandThumb4','RightHandIndex1','RightHandIndex2','RightHandIndex3','RightHandIndex4','RightHandMiddle1','RightHandMiddle2','RightHandMiddle3','RightHandMiddle4','RightHandRing1','RightHandRing2','RightHandRing3','RightHandRing4','LeftUpLeg','LeftLeg','LeftFoot','LeftToeBase','LeftToe_End','RightUpLeg','RightLeg','RightFoot','RightToeBase','RightToe_End'].forEach(n => required.add(n));
+              }
+
+              const armParent = gltf.scene.getObjectByName(modelRootName) || gltf.scene;
+              required.forEach(name => {
+                if (!gltf.scene.getObjectByName(name)) {
+                  try {
+                    const b = new THREE.Bone();
+                    b.name = name;
+                    armParent.add(b);
+                    console.log('Injected required bone', name, 'under', armParent.name || 'scene');
+                  } catch(e) {
+                    console.warn('Failed to inject required bone', name, e);
+                  }
+                }
+              });
+
+              // Small delay to ensure the scene graph updates
+              await new Promise(r => setTimeout(r, 20));
+            } catch (e) {
+              console.warn('Required node injection failed', e);
+            }
+
+            try {
+              await attemptShowAvatar({
+                url: 'talking.glb',
+                dracoEnabled: false,
+                body: 'F',
+                avatarMood: 'neutral',
+                ttsLang: "en-GB",
+                ttsVoice: "en-GB-Standard-A",
+                lipsyncLang: 'en'
+              }, progressFn);
+            } catch (error) {
+              console.error('final showAvatar error', error);
+              nodeLoading.textContent = error.toString();
+            } finally {
+              // restore original loader to avoid side-effects
+              GLTFLoader.prototype.loadAsync = origLoadAsync;
+            }
+          },
+          ev => console.log('progress', ev),
+          err => {
+            console.error('load error', err);
+            nodeLoading.textContent = err.toString();
+          }
+        );
+
+    });
+
+  </script>
+</head>
+
+<body>
+  <div id="avatar"></div>
+  <div id="controls">
+    <input id="text" type="text" value="Hi there. How are you? I'm fine.">
+    <input id="speak" type="button" value="Speak">
+  </div>
+  <div id="loading"></div>
+</body>
+
+</html>

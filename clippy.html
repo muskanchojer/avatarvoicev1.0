@@ -1,0 +1,187 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Clippy Demo</title>
+  <link rel="stylesheet" href="https://unpkg.com/clippyjs/build/clippy.css">
+  <style>body{font-family:Arial,Helvetica,sans-serif;background:#202020;color:#fff;margin:0;padding:20px}#ui{max-width:800px;margin:auto}#controls{margin-top:12px}</style>
+</head>
+<body>
+  <div id="ui">
+    <h2>Clippy Demo</h2>
+    <p id="status">Loading Clippy...</p>
+    <div id="controls">
+      <input id="text" type="text" value="Hello there!" style="width:70%" />
+      <button id="speakbtn">Speak</button>
+      <button id="hidebtn">Hide</button>
+      <button id="showbtn">Show</button>
+    </div>
+    <p style="margin-top:12px;font-size:90%">Clippy loads assets from the CDN. If you want offline use, copy the `agents/` folder from the clippyjs repo into your site and pass its path to <code>clippy.load</code>.</p>
+  </div>
+
+  <script>
+    function ensureClippy(cb) {
+      if (window.clippy) return cb();
+      const s = document.createElement('script');
+      s.src = 'https://unpkg.com/clippyjs/build/clippy.min.js';
+      s.async = true;
+      s.onload = cb;
+      s.onerror = () => {
+        console.warn('Failed to load clippy script from CDN — using local mock agent');
+        // Provide a lightweight mock of the clippy API so the demo still works offline.
+        window.clippy = {
+          load: function(name, onReady, onError) {
+            try {
+              const agent = (function(){
+                const el = document.createElement('div');
+                el.style.position = 'fixed';
+                el.style.left = '20px';
+                el.style.bottom = '20px';
+                el.style.width = '140px';
+                el.style.height = '120px';
+                el.style.background = 'rgba(255,255,255,0.06)';
+                el.style.border = '1px solid rgba(255,255,255,0.08)';
+                el.style.borderRadius = '8px';
+                el.style.padding = '8px';
+                el.style.color = '#fff';
+                el.style.display = 'flex';
+                el.style.flexDirection = 'column';
+                el.style.alignItems = 'center';
+                el.style.justifyContent = 'center';
+                el.style.zIndex = 9999;
+                el.innerHTML = '<div style="font-size:36px;line-height:1">📎</div><div id="clippy-bubble" style="margin-top:6px;font-size:12px;opacity:0.95"></div>';
+                document.body.appendChild(el);
+                let visible = true;
+                let moving = false;
+                return {
+                  show: () => { el.style.display = 'flex'; visible = true; },
+                  hide: () => { el.style.display = 'none'; visible = false; },
+                  moveTo: (x,y) => { el.style.left = (x||20) + 'px'; el.style.bottom = (y||20) + 'px'; },
+                  speak: (text) => { const b = el.querySelector('#clippy-bubble'); if (b) { b.textContent = text; setTimeout(()=>{ if (b) b.textContent=''; }, 4000); } if (window.speechSynthesis) { const u = new SpeechSynthesisUtterance(text); window.speechSynthesis.cancel(); window.speechSynthesis.speak(u); } },
+                  stop: () => { if (window.speechSynthesis) window.speechSynthesis.cancel(); },
+                  animate: (fn) => { if (moving) return; moving = true; let t=0; const id = setInterval(()=>{ t+=0.05; el.style.transform = 'translateY(' + Math.sin(t)*4 + 'px)'; }, 50); return () => { clearInterval(id); moving=false; el.style.transform=''; }; }
+                };
+              })();
+              // small async simulate
+              setTimeout(()=> onReady && onReady(agent), 50);
+            } catch (e) { if (onError) onError(e); }
+          }
+        };
+        const st = document.getElementById('status');
+        if (st) st.textContent = 'Using local mock Clippy (offline)';
+      };
+      document.head.appendChild(s);
+    }
+      function ensureClippy(cb) {
+        if (window.clippy) return cb();
+
+        // Try loading local CSS (non-fatal)
+        try {
+          const localCss = document.createElement('link');
+          localCss.rel = 'stylesheet';
+          localCss.href = 'libs/clippy.css';
+          document.head.appendChild(localCss);
+        } catch (e) { /* ignore */ }
+
+        // Try local script first, then CDN list, then fallback to mock in onerror.
+        const candidates = [
+          'libs/clippy.min.js',
+          'https://unpkg.com/clippyjs/build/clippy.min.js',
+          'https://cdn.jsdelivr.net/npm/clippyjs@0.0.3/build/clippy.min.js',
+          'https://cdn.jsdelivr.net/gh/felixrieseberg/clippy@master/build/clippy.min.js'
+        ];
+
+        function tryNext(i) {
+          if (i >= candidates.length) {
+            // final fallback: install lightweight mock (existing s.onerror behavior)
+            console.warn('All Clippy script candidates failed; using local mock agent');
+            // reuse earlier mock by calling onerror behavior
+            const st = document.getElementById('status');
+            if (st) st.textContent = 'Using local mock Clippy (offline)';
+            // create mock clippy if not present
+            if (!window.clippy) {
+              window.clippy = {
+                load: function(name, onReady, onError) {
+                  try {
+                    const agent = (function(){
+                      const el = document.createElement('div');
+                      el.style.position = 'fixed';
+                      el.style.left = '20px';
+                      el.style.bottom = '20px';
+                      el.style.width = '140px';
+                      el.style.height = '120px';
+                      el.style.background = 'rgba(255,255,255,0.06)';
+                      el.style.border = '1px solid rgba(255,255,255,0.08)';
+                      el.style.borderRadius = '8px';
+                      el.style.padding = '8px';
+                      el.style.color = '#fff';
+                      el.style.display = 'flex';
+                      el.style.flexDirection = 'column';
+                      el.style.alignItems = 'center';
+                      el.style.justifyContent = 'center';
+                      el.style.zIndex = 9999;
+                      el.innerHTML = '<div style="font-size:36px;line-height:1">📎</div><div id="clippy-bubble" style="margin-top:6px;font-size:12px;opacity:0.95"></div>';
+                      document.body.appendChild(el);
+                      let visible = true;
+                      let moving = false;
+                      return {
+                        show: () => { el.style.display = 'flex'; visible = true; },
+                        hide: () => { el.style.display = 'none'; visible = false; },
+                        moveTo: (x,y) => { el.style.left = (x||20) + 'px'; el.style.bottom = (y||20) + 'px'; },
+                        speak: (text) => { const b = el.querySelector('#clippy-bubble'); if (b) { b.textContent = text; setTimeout(()=>{ if (b) b.textContent=''; }, 4000); } if (window.speechSynthesis) { const u = new SpeechSynthesisUtterance(text); window.speechSynthesis.cancel(); window.speechSynthesis.speak(u); } },
+                        stop: () => { if (window.speechSynthesis) window.speechSynthesis.cancel(); },
+                        animate: (fn) => { if (moving) return; moving = true; let t=0; const id = setInterval(()=>{ t+=0.05; el.style.transform = 'translateY(' + Math.sin(t)*4 + 'px)'; }, 50); return () => { clearInterval(id); moving=false; el.style.transform=''; }; }
+                      };
+                    })();
+                    setTimeout(()=> onReady && onReady(agent), 50);
+                  } catch (e) { if (onError) onError(e); }
+                }
+              };
+            }
+            return cb();
+          }
+
+          const s = document.createElement('script');
+          s.src = candidates[i];
+          s.async = true;
+          s.onload = function() {
+            // loaded — proceed
+            return cb();
+          };
+          s.onerror = function() {
+            console.warn('Failed to load Clippy script:', candidates[i]);
+            // try next candidate
+            tryNext(i+1);
+          };
+          document.head.appendChild(s);
+        }
+
+        tryNext(0);
+      }
+
+    window.addEventListener('load', () => {
+      ensureClippy(() => {
+        if (!window.clippy) return;
+        clippy.load('Clippy', agent => {
+          window.clippyAgent = agent;
+          document.getElementById('status').textContent = 'Clippy loaded.';
+          agent.show();
+          agent.moveTo(50, 50);
+          agent.speak("Hi! I'm Clippy — need a hand?");
+
+          document.getElementById('speakbtn').addEventListener('click', () => {
+            const t = document.getElementById('text').value || 'Hello!';
+            agent.stop();
+            agent.speak(t);
+          });
+          document.getElementById('hidebtn').addEventListener('click', () => agent.hide());
+          document.getElementById('showbtn').addEventListener('click', () => agent.show());
+        }, (err) => {
+          console.error('Clippy load error', err);
+          document.getElementById('status').textContent = 'Clippy failed to initialize.';
+        });
+      });
+    });
+  </script>
+</body>
+</html>
